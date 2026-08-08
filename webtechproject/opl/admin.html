@@ -40,6 +40,16 @@
             </div>
         </div>
 
+        <div class="panel hidden" id="loginPanel">
+            <h2>Admin Login</h2>
+            <div class="field">
+                <label for="tokenInput">Admin token</label>
+                <input type="password" id="tokenInput" placeholder="Admin token set on the server">
+            </div>
+            <button class="btn" id="loginBtn">Open Panel</button>
+            <div id="loginMsg"></div>
+        </div>
+
         <div class="panel">
             <h2>Orders</h2>
 
@@ -89,8 +99,53 @@
             return hay.indexOf(text) !== -1;
         }
 
+        var TOKEN_KEY = "opl_admin_token";
+        var adminToken = localStorage.getItem(TOKEN_KEY) || "";
+        var latestOrders = [];
+
+        /* Offline mode reads localStorage. Server mode asks the server, which
+           needs the admin token. done(errorText, orders) */
+        function fetchOrders(done) {
+            if (!serverMode()) {
+                done(null, loadOrders());
+                return;
+            }
+            api("GET", "/api/orders", null, function (err, data) {
+                if (err) {
+                    done(err, null);
+                    return;
+                }
+                done(null, data.orders || []);
+            }, adminToken);
+        }
+
+        function showLogin(message) {
+            document.getElementById("loginPanel").className = "panel";
+            var box = document.getElementById("loginMsg");
+            if (message) {
+                box.className = "msg err";
+                box.textContent = message;
+            } else {
+                box.className = "";
+                box.textContent = "";
+            }
+        }
+
         function draw() {
-            var orders = loadOrders();
+            fetchOrders(function (err, orders) {
+                if (err) {
+                    showLogin(err);
+                    document.getElementById("tableBox").innerHTML =
+                        '<p class="empty">Not signed in.</p>';
+                    return;
+                }
+                document.getElementById("loginPanel").className = "panel hidden";
+                latestOrders = orders;
+                render(orders);
+            });
+        }
+
+        function render(orders) {
             var text = document.getElementById("searchBox").value.trim().toLowerCase();
             var status = document.getElementById("statusFilter").value;
 
@@ -115,6 +170,10 @@
             document.getElementById("stPending").textContent = otherCount;
             document.getElementById("stAmount").textContent = rupees(collected);
 
+            /* Approve / Reject only exist in server mode - in offline mode
+               there is no shared order list to act on. */
+            var canAct = serverMode();
+
             var rows = "";
             var shown = 0;
             for (var j = 0; j < orders.length; j++) {
@@ -134,8 +193,10 @@
                     '<td>' + escapeHtml(o.summary) + '</td>' +
                     '<td>' + rupees(o.amount) + '</td>' +
                     '<td>' + escapeHtml(o.utr || "-") + '</td>' +
-                    '<td>' + statusTag(o.status) + '</td>' +
+                    '<td>' + statusTag(o.status) +
+                    (o.reason ? '<div class="note">' + escapeHtml(o.reason) + '</div>' : '') + '</td>' +
                     '<td>' + new Date(o.createdAt).toLocaleString() + '</td>' +
+                    (canAct ? '<td>' + actionButtons(o) + '</td>' : '') +
                     '</tr>';
             }
 
@@ -147,6 +208,7 @@
                     '<tr>' +
                     '<th>Order ID</th><th>Player Name</th><th>Team</th><th>Mobile</th>' +
                     '<th>Items</th><th>Amount</th><th>UTR</th><th>Status</th><th>Order Time</th>' +
+                    (canAct ? '<th>Action</th>' : '') +
                     '</tr>' + rows + '</table>';
             }
 
@@ -188,24 +250,76 @@
             }
         }
 
-        document.getElementById("searchBox").oninput = draw;
-        document.getElementById("statusFilter").onchange = draw;
+        function actionButtons(order) {
+            if (order.status === "PAID") {
+                return '<button class="btn light" data-act="reject" data-id="' + escapeHtml(order.orderId) + '">Undo</button>';
+            }
+            return '<button class="btn" data-act="approve" data-id="' + escapeHtml(order.orderId) + '">Approve</button> ' +
+                '<button class="btn light" data-act="reject" data-id="' + escapeHtml(order.orderId) + '">Reject</button>';
+        }
+
+        document.getElementById("tableBox").addEventListener("click", function (e) {
+            var btn = e.target;
+            if (btn.tagName !== "BUTTON") {
+                return;
+            }
+            var act = btn.getAttribute("data-act");
+            var id = btn.getAttribute("data-id");
+            if (!act || !id) {
+                return;
+            }
+            if (act === "approve" && !confirm("Confirm that ₹ for " + id + " has actually arrived in the account?")) {
+                return;
+            }
+            btn.disabled = true;
+            api("POST", "/api/orders/" + id + "/" + act, {}, function (err) {
+                btn.disabled = false;
+                if (err) {
+                    alert(err);
+                    return;
+                }
+                draw();
+            }, adminToken);
+        });
+
+        document.getElementById("loginBtn").onclick = function () {
+            adminToken = document.getElementById("tokenInput").value.trim();
+            localStorage.setItem(TOKEN_KEY, adminToken);
+            draw();
+        };
+
+        document.getElementById("searchBox").oninput = function () {
+            render(latestOrders);
+        };
+        document.getElementById("statusFilter").onchange = function () {
+            render(latestOrders);
+        };
         document.getElementById("refreshBtn").onclick = draw;
         document.getElementById("clearBtn").onclick = function () {
+            if (serverMode()) {
+                alert("Orders live on the server. Stop the server and delete server/orders.json to clear them.");
+                return;
+            }
             if (confirm("Delete all orders? This cannot be undone.")) {
                 saveOrders([]);
                 draw();
             }
         };
 
-        /* pick up orders placed in another tab */
+        /* offline mode: pick up orders placed in another tab */
         window.addEventListener("storage", function (e) {
             if (e.key === STORE_KEY) {
                 draw();
             }
         });
 
-        draw();
+        initOpl(function () {
+            /* server mode: new orders arrive from other phones, keep looking */
+            if (serverMode()) {
+                setInterval(draw, 5000);
+            }
+            draw();
+        });
     </script>
 </body>
 

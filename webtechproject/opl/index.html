@@ -134,6 +134,7 @@
     <script>
         var cart = {};          /* itemId -> qty */
         var currentOrder = null;
+        var pollTimer = null;
 
         /* ---------- menu ---------- */
 
@@ -239,34 +240,67 @@
                 return;
             }
 
-            var amount = totalOf(lines);
+            var payBtn = document.getElementById("payNowBtn");
+            payBtn.disabled = true;
 
-            currentOrder = {
-                orderId: makeOrderId(),
-                playerName: name,
-                team: team,
-                mobile: mobile,
-                items: lines,
-                summary: summaryText(lines),
-                amount: amount,
-                upiId: UPI_ID,
-                utr: "",
-                status: "PENDING",
-                createdAt: new Date().toISOString(),
-                paidAt: ""
-            };
-            saveOrder(currentOrder);
+            placeOrder({ playerName: name, team: team, mobile: mobile }, lines, function (err, order) {
+                payBtn.disabled = false;
+                if (err) {
+                    alert("Could not place the order. " + err);
+                    return;
+                }
 
-            document.getElementById("payOrderId").textContent = currentOrder.orderId;
-            document.getElementById("payPlayer").textContent = currentOrder.playerName;
-            document.getElementById("payAmount").textContent = rupees(amount);
-            document.getElementById("payUpiId").textContent = UPI_ID;
-            document.getElementById("payUpiLink").href = upiLink(amount, currentOrder.orderId);
-            document.getElementById("utrInput").value = "";
-            document.getElementById("payMsg").innerHTML = "";
+                currentOrder = order;
 
-            document.getElementById("stepPay").className = "panel";
-            document.getElementById("stepPay").scrollIntoView();
+                document.getElementById("payOrderId").textContent = order.orderId;
+                document.getElementById("payPlayer").textContent = order.playerName;
+                document.getElementById("payAmount").textContent = rupees(order.amount);
+                document.getElementById("payUpiId").textContent = order.upiId;
+                document.getElementById("payUpiLink").href = order.upiLink;
+                document.getElementById("utrInput").value = "";
+                document.getElementById("payMsg").innerHTML = "";
+
+                document.getElementById("stepPay").className = "panel";
+                document.getElementById("stepPay").scrollIntoView();
+
+                startPolling();
+            });
+        }
+
+        /* In server mode the order can be confirmed without the player doing
+           anything more - the gateway webhook or the counter approving it. So
+           keep asking the server until it says PAID. */
+        function startPolling() {
+            stopPolling();
+            if (!serverMode()) {
+                return;
+            }
+            pollTimer = setInterval(function () {
+                if (!currentOrder) {
+                    stopPolling();
+                    return;
+                }
+                checkOrderStatus(currentOrder, function (err, fresh) {
+                    if (err || !fresh || fresh.status !== "PAID") {
+                        return;
+                    }
+                    stopPolling();
+                    currentOrder.utr = fresh.utr;
+                    currentOrder.paidAt = fresh.paidAt;
+                    currentOrder.status = "PAID";
+                    var msg = document.getElementById("payMsg");
+                    msg.className = "msg ok";
+                    msg.textContent = "Payment confirmed.";
+                    showReceipt(currentOrder);
+                });
+            }, 4000);
+        }
+
+        function stopPolling() {
+            if (pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
         }
 
         document.getElementById("copyUpiBtn").onclick = function () {
@@ -284,6 +318,8 @@
         };
 
         document.getElementById("cancelBtn").onclick = function () {
+            stopPolling();
+            currentOrder = null;
             document.getElementById("stepPay").className = "panel hidden";
             document.getElementById("stepMenu").scrollIntoView();
         };
@@ -305,17 +341,33 @@
             verifyUtr(currentOrder, function (result) {
                 btn.disabled = false;
 
+                if (result.status === "REVIEW") {
+                    /* The server has no proof from the bank yet, so it will not
+                       claim the payment arrived. The counter confirms it. */
+                    currentOrder.status = "REVIEW";
+                    msg.className = "msg wait";
+                    msg.textContent = "UTR " + utr + " received. Waiting for the counter to confirm the payment - " +
+                        "this page will update by itself, please keep it open.";
+                    startPolling();
+                    return;
+                }
+
                 if (result.status !== "PAID") {
                     currentOrder.status = "FAILED";
-                    saveOrder(currentOrder);
+                    if (!serverMode()) {
+                        saveOrder(currentOrder);
+                    }
                     msg.className = "msg err";
                     msg.textContent = "Payment not confirmed. " + result.reason;
                     return;
                 }
 
+                stopPolling();
                 currentOrder.status = "PAID";
                 currentOrder.paidAt = new Date().toISOString();
-                saveOrder(currentOrder);
+                if (!serverMode()) {
+                    saveOrder(currentOrder);
+                }
 
                 msg.className = "msg ok";
                 msg.textContent = "UTR verified. Payment successful.";
@@ -345,6 +397,7 @@
         }
 
         document.getElementById("newOrderBtn").onclick = function () {
+            stopPolling();
             cart = {};
             currentOrder = null;
             document.getElementById("stepDone").className = "panel hidden";
@@ -359,9 +412,13 @@
             window.scrollTo(0, 0);
         };
 
-        drawMenu();
-        drawBill();
-    </script>
+        /* work out server or offline mode first - in server mode the prices
+           come from the server, so wait for them before drawing */
+        initOpl(function () {
+            drawMenu();
+            drawBill();
+        });
+</script>
 </body>
 
 </html>

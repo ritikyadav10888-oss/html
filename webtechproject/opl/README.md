@@ -11,8 +11,10 @@ payment over UPI, and showing the orders to the counter/admin.
 | `admin.html` | Admin panel - all orders with player name, order id, items, amount, UTR, status |
 | `opl.js` | Menu, price maths, order storage, UTR check |
 | `opl.css` | Styles for both pages |
+| `server/server.js` | Optional backend that decides if a payment is real |
 
-Open `index.html` in a browser (or serve the folder over HTTP) to use it.
+Open `index.html` in a browser to try it, or run the server (below) for the
+real thing.
 
 ## Menu
 
@@ -27,8 +29,9 @@ Open `index.html` in a browser (or serve the folder over HTTP) to use it.
 | Extra Pav (2 pav) | ₹25 |
 | Samosa | ₹20 |
 
-To change a price or add an item, edit the `MENU` array at the top of `opl.js`.
-Both pages pick the change up automatically.
+To change a price or add an item, edit the `MENU` array at the top of `opl.js`
+**and** the matching one in `server/server.js`. In server mode the server's list
+wins, because the server is the one that charges.
 
 ## How the flow works
 
@@ -43,43 +46,43 @@ Both pages pick the change up automatically.
 5. The player pastes the 12 digit UTR / UPI reference number and presses
    "Check UTR & Confirm Payment". If the check passes, the order flips to `PAID`
    and the receipt is shown. If not, the reason is shown and the order stays
-   unpaid.
+   unpaid. In server mode it may instead go to `REVIEW`, meaning the counter
+   has to confirm - the page then updates on its own once they do.
 6. The admin panel lists every order - player name, order id, items, amount,
    UTR and status - with search, a status filter, collection total, and an
-   item-wise count for the counter.
+   item-wise count for the counter. In server mode each order also gets
+   Approve / Reject buttons.
 
-## UTR checking - read this before going live
+## Two modes
 
-The pages are plain HTML/JS with no server, so the built-in check is a
-**local check**: it confirms the UTR is 12 digits and that the same UTR has not
-already been used for another paid order, then marks the order paid. It cannot
-ask the bank whether the money actually arrived, so a player could type any
-12 digit number. That is fine for a friendly tournament where the counter also
-sees the payment on the phone, but not for unattended collection.
+The pages work with or without the backend, and switch by themselves - on load
+they check whether `/api/menu` answers.
 
-For a real bank-verified check, put a small backend in front of a UPI/PSP API
-(Razorpay, Cashfree, PhonePe, Paytm or your bank's own API) and set one line at
-the top of `opl.js`:
+### Offline mode (no server)
 
-```js
-var VERIFY_ENDPOINT = "https://your-server.com/api/verify-utr";
+Open the files directly, or host them on GitHub Pages. Orders are kept in that
+browser's `localStorage`, so the admin panel only shows orders placed on that
+same device. The UTR check confirms the number is 12 digits and is not already
+used - **it cannot ask the bank whether the money arrived**, so any 12 digits
+are accepted. Fine for practice or a demo, not for collecting real money.
+
+### Server mode (recommended for the actual tournament)
+
+```bash
+cd server
+OPL_ADMIN_TOKEN=yourSecretHere node server.js
 ```
 
-The page then POSTs `{orderId, utr, amount, upiId}` to that URL and expects
-either `{"status":"PAID"}` or `{"status":"FAILED","reason":"..."}` back. All the
-rest of the flow stays the same.
+Open <http://localhost:3000/>. Now:
 
-Do not call a bank API straight from these pages - the API key would be visible
-to anyone who opens the site. Keep the key on the server.
+- every phone sees the same order list, not one list per browser
+- the **server** works out the amount, so the price cannot be edited in the browser
+- an order only becomes PAID when a payment gateway webhook confirms it, or the
+  counter taps Approve
+- the admin panel needs the token to open
+- the player's page confirms itself - after the counter approves, the receipt
+  appears on the player's phone within a few seconds without them refreshing
 
-## Where orders are stored
-
-Orders are kept in the browser's `localStorage` under the key `opl_orders`, so
-the admin panel shows orders placed **on that same device/browser**. For one
-shared counter laptop this works as is. If players order from their own phones,
-the orders need to go to a shared server/database - the same backend that does
-the UTR check is the natural place to store them.
-
-The admin panel is also not password protected, since a static page cannot
-protect anything for real. If you need that, put both the data and the admin
-page behind a server login.
+**See [`server/README.md`](server/README.md) for how the payment check actually
+works, including why a personal UPI ID cannot be checked automatically and what
+a payment gateway changes.**

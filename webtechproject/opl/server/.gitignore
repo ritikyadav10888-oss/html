@@ -1,0 +1,3 @@
+# holds player names, mobile numbers and UTRs - never commit this
+orders.json
+orders.json.tmp
